@@ -6,3 +6,5 @@ assets/
 # Prose, formatted by hand; CHANGELOG.md and .changeset/ are written by changesets.
 *.md
 .changeset/
+# The prover's log of its runs: copies of sources, kept as they were checked.
+.lemmascript/

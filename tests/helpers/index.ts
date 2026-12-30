@@ -288,7 +288,8 @@ export class Fx {
     mkdirSync(dir, { recursive: true });
     copyFileSync(join(ROOT, "template/PROMPT.md"), join(dir, "PROMPT.md"));
     copyFileSync(join(ROOT, "template/PROGRESS.md"), join(dir, "PROGRESS.md"));
-    writeConfig(dir, { REPO: repo, QUIET_SLEEP: 0, STEP_SLEEP: 0, ERROR_SLEEP: 0, RATE_LIMIT_SLEEP: 0, ...cfg });
+    // RATE_LIMIT_SLEEP has no 0: below 1 the loop takes the default, half an hour.
+    writeConfig(dir, { REPO: repo, QUIET_SLEEP: 0, STEP_SLEEP: 0, ERROR_SLEEP: 0, RATE_LIMIT_SLEEP: 1, ...cfg });
   }
 
   /** A directory the stub reads its queues from and records into. */

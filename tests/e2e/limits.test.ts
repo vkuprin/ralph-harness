@@ -285,9 +285,13 @@ out=${sq(log)}
   const lr2 = fx.p("loops/lr2");
   const lr3 = fx.p("loops/lr3");
   const lr4 = fx.p("loops/lr4");
+  const lr5 = fx.p("loops/lr5");
   const notifyLog = fx.p("notify-lr.log");
   let S3 = "";
   const r = {
+    lr5Waits: false,
+    lr5AgentCalls: "",
+    lr5Ended: true,
     lrWaits: false,
     lrAgentCalls: "",
     lrEnded: false,
@@ -363,6 +367,18 @@ out=${sq(log)}
     r.lr4Waits = await untilLog(lr4, "reviewer hit a limit that resets at", 30);
     writeFileSync(clockLr4, "10800\n");
     r.lr4Ended = await endLoop(lr4, bg4, 60);
+
+    // RATE_LIMIT_SLEEP 0 is not "no pause". A limit gives its iteration back, so
+    // the loop asked again at once, uncounted, for as long as the limit lasted.
+    // Now it waits the default, half an hour, so this loop is stopped, not ended.
+    fx.makeRepo(fx.p("app-lr5"), fx.p("remote-lr5.git"));
+    const S5 = fx.stub("stub-lr5", ["limit", "commit"]);
+    fx.makeLoop(lr5, fx.p("app-lr5"), { WORKTREE: true, MAX_ITER: 1, RATE_LIMIT_SLEEP: 0 });
+    const bg5 = bgLoop(lr5, S5, fx.p("clock-lr5"));
+    r.lr5Waits = await untilLog(lr5, "trying it again in 1800s", 30);
+    await Bun.sleep(2000);
+    r.lr5AgentCalls = read(join(S5, "agent_calls")).trim();
+    r.lr5Ended = await endLoop(lr5, bg5, 1);
   });
 
   test("the loop waits for the time the message names", () => {
@@ -387,7 +403,7 @@ out=${sq(log)}
     expect(r.lr2Ended).toBe(true);
   });
   test("it and a credit message both fall back to RATE_LIMIT_SLEEP", () => {
-    expect(count(read(join(lr2, "ralph.log")), /trying it again in 0s/)).toBe(2);
+    expect(count(read(join(lr2, "ralph.log")), /trying it again in 1s/)).toBe(2);
   });
   test("and neither is read as a reset time", () => {
     expect(read(join(lr2, "ralph.log"))).not.toContain("waiting until");
@@ -415,5 +431,13 @@ out=${sq(log)}
   });
   test("whose answer decides", () => {
     expect(statuses(lr4)).toBe("keep");
+  });
+  test("RATE_LIMIT_SLEEP 0 is the default pause, and the log says so", () => {
+    expect(read(join(lr5, "ralph.log"))).toContain("RATE_LIMIT_SLEEP 0 is not a pause; using the default 1800s");
+    expect(r.lr5Waits).toBe(true);
+  });
+  test("so a limit is not asked about again at once", () => {
+    expect(r.lr5AgentCalls).toBe("1");
+    expect(r.lr5Ended).toBe(false);
   });
 });

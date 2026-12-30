@@ -8,7 +8,8 @@ import tseslint from "typescript-eslint";
 const SCRIPTS = ["bin/ralph", "tests/stub/claude", "tests/stub/gh"];
 
 export default defineConfig(
-  { ignores: ["template/", "assets/", ".changeset/"] },
+  // .lemmascript/ is the prover's own log of its runs, with copies of the sources it checked.
+  { ignores: ["template/", "assets/", ".changeset/", ".lemmascript/"] },
   js.configs.recommended,
   tseslint.configs.recommendedTypeChecked,
   {

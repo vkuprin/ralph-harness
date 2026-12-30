@@ -9,6 +9,13 @@ is one class on purpose, so an iteration reads in order.
 - `src/loop/main.ts`: the loop process, one per loop directory — the lock, the
   config, signals. `src/loop/loop.ts`: the iteration, the gates, sync.
 - `src/loop/{cost,limits,progress,active-hours,merge,next,constraints}.ts`: pure pieces with unit tests.
+- `src/loop/{gate,count,streaks,waits,verdict}.ts` and `src/lib/budget.ts`: the
+  decisions the loop makes, pure and proven. Their `//@` comments are contracts
+  that Dafny checks through LemmaScript (see Proofs below). `proofs/` mirrors
+  their paths, with a generated `.dfy.gen` and a `.dfy` that holds the proof for
+  each. `lemmascript.json` and `LemmaScript-files.txt` are the prover's config
+  and its list of files. None of that is in `files`: the contracts are comments,
+  and nothing under `proofs/` is read at runtime.
 - `src/lib/`: `proc` (bounded runs, process groups, the freeze on a signal),
   `clock` (the one test seam into time), `config`, `files` (rewriting a file a
   human owns, through its symlink; whether two paths are one directory), `log`,
@@ -45,10 +52,21 @@ is one class on purpose, so an iteration reads in order.
     bun run format       # prettier --write
     bun run check        # tsc, eslint, prettier --check, then every test
     bunx changeset       # when a user would notice the change: patch, minor or major
+    bun run prove        # when a proven module or its .dfy changed
 
 CI runs the same on Linux, on Windows (in Git Bash), and on macOS once the
 repository is public; lint and formatting only on Linux. Bun is pinned there
 (`oven-sh/setup-bun`, `bun-version`); raise it deliberately.
+
+`bun run prove` needs Dafny 4.11.0 and node on PATH, and is not part of `bun run
+check`: `check` is the `VERIFY_CMD` of loops on this repository and runs where
+no prover is installed, so it must not go red for want of one. Dafny is the zip
+from its releases page (github.com/dafny-lang/dafny/releases), unpacked with its
+`dafny` on PATH: it holds its own .NET runtime and Z3, so no .NET is installed
+beside it. Not Homebrew's formula, which is deprecated. The `proofs` job in CI
+downloads the same zip and checks its SHA-256 before it runs a proof, then fails
+if a file under `proofs/` is not the one committed. Raise the version and the
+digest together. The release waits for that job like the others.
 
 Two TypeScripts are installed. `@typescript/native` is TypeScript 7 and is what
 `bun run typecheck` runs. `typescript` is TypeScript 6 under the name tools
@@ -80,6 +98,51 @@ formula's `libexec.install` repeats it. A new top-level directory the harness
 reads at runtime goes into both, or it works from a checkout and nowhere else;
 the `package` job installs the packed tarball to catch that. `@changesets/cli`
 is a devDependency; the runtime still has none.
+
+## Proofs
+
+Six modules are proven: `gate`, `count`, `streaks`, `waits` and `verdict` in
+`src/loop/`, and `budget` in `src/lib/`. Each is pure — no `await`, no regex, no
+file or process call, nothing imported but a type from another proven module —
+and the loop calls it where it used to do the arithmetic inline. What a proof
+says is in the `//@ ensures` lines of a function and in the lemmas at the end of
+its `.dfy`. README's "What is proven" repeats them in prose, and has to stay
+true to them: change a contract and that section changes in the same commit.
+
+- After editing a proven `.ts`, run `node_modules/.bin/lsc regen --backend=dafny
+  <file>`. It merges the newly generated code into the `.dfy` and keeps the
+  proof. Never delete a `.dfy` to get a clean one: the lemmas in it are written
+  by hand. A `.dfy.base` or `.dfy.merged` left behind is a merge that conflicted;
+  resolve it in the `.dfy` and remove them.
+- A `.dfy` only adds to its `.dfy.gen`: lemmas, ghost functions, and lines inside
+  a body. No `assume`, no `{:axiom}`, no `{:verify false}`, no `requires` added
+  to a generated function, and no `//@ assume` in the TypeScript. `lsc check`
+  refuses most of these; the rest is this rule. A hand-written lemma may have a
+  `requires`, and then the README says what it assumes.
+- A proof that fails is a finding, not an obstacle. Either the code is wrong —
+  write the counterexample as a unit test first, then fix it — or the contract
+  claimed too much, and then it is weakened in the open and the commit says so.
+  The reviewer's wait went past its ceiling for as long as nothing made anyone
+  state the ceiling as one number.
+- The status and the counters come from the proven functions alone. `verdict()`
+  gives the status of every row an iteration writes to `results.tsv`, a commit
+  judged at the next start included, and `this.count` and `this.streaks` change
+  only through the steps in `count.ts` and `streaks.ts`. The three `drop:` rows
+  are not an iteration's and are outside the proof: recovery writes
+  `drop:interrupted` and sync writes `drop:conflict` and `drop:reverify`, each
+  where it happens. A new status, a new reason to give an iteration back, or a
+  new stop rule goes into the module and its contract, not beside it in
+  `loop.ts`, or the theorem is no longer about the code that runs.
+- What the loop does not ask it leaves at `unasked` or `false`: a gate after one
+  that failed, the limit line of an agent that committed. The lemmas at the end
+  of `verdict.dfy` are what make stopping there sound, so a new early exit needs
+  one, and a gate left unasked by mistake reverts instead of keeping.
+- Numbers are integers in the model. Config ints pass `Number.isInteger` and the
+  clock is whole seconds (`nowSec`), so that holds; a fraction, or a number past
+  2^53, is covered by no proof here.
+- Check the contract, not only the code. After writing one, break the function
+  in a copy of its `.dfy` (drop a `DENY` entry, take out a clamp, let a failed
+  verify through) and see Dafny fail. A contract that cannot fail proves nothing.
 
 ## Rules the code has learned
 
@@ -231,7 +294,10 @@ What stands in for what:
   pending need not be. The agent's limit is waited out for ever on purpose — it
   costs nothing. The reviewer's is not, so it has a ceiling
   (`REVIEW_LIMIT_TRIES`): while it waits, the commit is ungated and `MAX_ITER` does
-  not advance. Do not unify the two.
+  not advance. Do not unify the two. For ever is not back to back, though: a
+  limit gives its iteration back, so `MAX_ITER` cannot end a loop that asks
+  again with no pause. `RATE_LIMIT_SLEEP` below 1 is the default (`limitPause`
+  in `waits.ts`, set at the start beside the timeouts), not an opt-out.
 - A commit the agent finished is judged, not thrown away. From the moment the
   agent exits until the verdict's row, `.judging` names its `before` and
   `after`; a loop stopped in between (in VERIFY_CMD, in the reviewer's wait)
@@ -335,11 +401,17 @@ What stands in for what:
   the prompt and keeps DONE_CMD from being asked, as HEALTH_CMD's does. Checks
   still running are not red, and no iteration waits on them.
 - A reset time read from a limit message never lengthens the reviewer's wait.
-  With `LIMIT_RESET` the ceiling is `REVIEW_LIMIT_TRIES × RATE_LIMIT_SLEEP`
-  seconds, the same bound the retries always added up to; a reset past it gives
-  up at once. A reset time just gone by is a late reset and falls back to
-  `RATE_LIMIT_SLEEP`; rolling it forward to tomorrow waits a day for a limit
-  that lifts in minutes.
+  With `LIMIT_RESET` and `REVIEW_LIMIT_TRIES` above 0 the ceiling is
+  `REVIEW_LIMIT_TRIES × RATE_LIMIT_SLEEP` seconds, the same bound the retries
+  always added up to; a reset past it gives up at once. Every hold is counted in
+  seconds against that one ceiling (`onReviewLimit` in `waits.ts`, proven), the
+  naps too: counted against the tries alone, a reset wait followed by naps once
+  came to nearly two ceilings. The seconds are the ones the loop asks to wait,
+  not the ones that go by: a machine suspended in a nap wakes later, and no
+  pure function can count that. `REVIEW_LIMIT_TRIES: 0` has no ceiling, and the
+  reviewer's limit is then waited out for ever, as the setting says. A reset
+  time just gone by is a late reset and falls back to `RATE_LIMIT_SLEEP`;
+  rolling it forward to tomorrow waits a day for a limit that lifts in minutes.
 - The log line shapes are an interface. `ralph status` counts
   `^\[.*=== iteration` and `shipped [0-9a-f]{40}` across every rotated log, and
   logs written by the bash harness are read the same way, so change those two
