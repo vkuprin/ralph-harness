@@ -388,7 +388,7 @@ them, and so does CI.
 | | Proven |
 | --- | --- |
 | Iteration limit | Counted iterations never pass `MAX_ITER` plus `PR_FIX_ITERS` (either counts as 0 when below 0), in whatever order the loop's steps come, and `PR_FIX_ITERS` is never overspent. |
-| Time | A bounded command is charged between 0 and `POLL_GAP_MAX` seconds per poll, 60 when the setting is 0 or less. While no gap between two polls is negative or longer than that, the charges add up to the wall clock; a longer gap, which is what a suspend is, costs one `POLL_GAP_MAX`; a clock set back costs nothing; at the poll whose charge reaches the timeout, less than one `POLL_GAP_MAX` more than the timeout was charged. With `REVIEW_LIMIT_TRIES` above 0, the reviewer's wait on a limit never passes `REVIEW_LIMIT_TRIES` × `RATE_LIMIT_SLEEP` seconds; at 0 there is no ceiling. The naps that wait for a pull request's checks never add up to more than `PR_MERGE_WAIT`. The pause after a failure is never more than an hour. `RATE_LIMIT_SLEEP` is never read as less than a second: 0 or less is its default. |
+| Time | A bounded command is charged between 0 and `POLL_GAP_MAX` seconds per poll, 60 when the setting is 0 or less. While no gap between two polls is negative or longer than that, the charges add up to the wall clock; a longer gap, which is what a suspend is, costs one `POLL_GAP_MAX`; a clock set back costs nothing; at the poll whose charge reaches the timeout, less than one `POLL_GAP_MAX` more than the timeout was charged. With `REVIEW_LIMIT_TRIES` above 0, the seconds the loop asks to wait between a reviewer's tries on a limit never add up to more than `REVIEW_LIMIT_TRIES` × `RATE_LIMIT_SLEEP`; at 0 there is no ceiling. The naps it asks for while a pull request's checks run never add up to more than `PR_MERGE_WAIT`. The pause it asks for after a failure is never more than an hour, and the one after a limit never less than a second: a `RATE_LIMIT_SLEEP` of 0 or less is its default. |
 | Blocked tools | Every `DENY` entry is in the agent's argv as the value of a `--disallowedTools` the harness wrote, in order. Every other word of that argv is fixed too. The permission flags are one of two lists, whole and directly after `-p`: `--dangerously-skip-permissions`, or with `PLAN_FIRST` `--permission-mode plan --allow-dangerously-skip-permissions --mcp-config <the harness's file> --permission-prompt-tool mcp__ralph__approve`. Each word that varies (a directory, the model, the path of the harness's own MCP config or steer settings) sits directly after the flag the harness wrote for it. The approval tool allows `ExitPlanMode` and nothing else. The reviewer's argv is fixed but for its directory and its model, and holds `--tools Read,Grep,Glob`. |
 | Gates | With `WORKTREE`, a row an iteration writes says `keep` only for a commit of the loop's own that every gate there is was asked about, and none failed: history intact, tree clean, no frozen file touched, `VERIFY_CMD` passed or there is none, the reviewer accepted or there is none. `keep:unreviewed` only when the reviewer gave no verdict and a `VERIFY_CMD` passed. A failed gate is a revert. No status asks for a reset without `WORKTREE`. A limit is read only from an agent that failed with nothing committed. |
 | Stop rules | `QUIET_STOP` and `ERROR_STOP` stop the loop exactly when their streak reaches a setting above 0, and never at 0. Each streak is iterations in a row: the quiet one is the quiet iterations the loop has just run with no keep, revert, timeout or crash between them, the error one the timeouts and crashes with nothing else between them. A limit's wait is not an iteration, and breaks neither. A streak is counted from the start of the loop, or of a `PR_FIX_ITERS` round, which starts each one over. |
@@ -398,17 +398,19 @@ whatever the function is handed. The claims about a whole run are lemmas written
 by hand at the end of each file under `proofs/`, and a lemma may assume
 something (its `requires`). What they assume:
 
-- **Time.** That the charges add up to the wall clock assumes no gap between
-  two polls is negative or longer than the cap. The loop polls every 2 seconds
-  at most, so that is a machine that stayed awake and kept up, and a
-  `POLL_GAP_MAX` above 2.
+- **Time.** The cap is at least a second, which is proven of it. That the
+  charges add up to the wall clock assumes no gap between two polls is negative
+  or longer than the cap. The loop polls every 2 seconds at most, so that is a
+  machine that stayed awake and kept up, and a `POLL_GAP_MAX` above 2.
   The suspend, the clock set back and the kill are each about the one poll they
   name: a gap longer than the cap, a reading no later than the one before, and
   the poll whose charge took the total to the timeout.
 - **The reviewer's ceiling** assumes `REVIEW_LIMIT_TRIES` above 0 and a
   `RATE_LIMIT_SLEEP` of 0 or more, which the loop's always is. A further lemma
   says the wait ends, and that one assumes besides that every reset time read
-  from a limit's message is at least a second ahead.
+  from a limit's message is at least a second ahead. Another says a loop
+  without `LIMIT_RESET` gives up at the try it always did, and is about a wait
+  that is still open.
 - **The wait for checks** assumes the loop naps only after asking whether the
   wait is out, which is how `mergeAtEnd` is written. A `PR_MERGE_WAIT` below 0
   counts as 0.
@@ -416,7 +418,8 @@ something (its `requires`). What they assume:
   0, which it does at the start of the loop and of a `PR_FIX_ITERS` round. That
   `QUIET_STOP` ends a silent loop assumes a setting above 0 and at least that
   many quiet iterations in a row; the same for `ERROR_STOP` with timeouts and
-  crashes.
+  crashes. That a keep clears every streak is about a history that ends in a
+  keep, and that a stop was earned about one that ends in that stop.
 - **Gates.** The loop stops asking once a gate has failed, and the lemmas that
   make that sound each hold for the evidence they name: a frozen file touched
   or left unchecked, a `VERIFY_CMD` that failed, a history not kept, a tree left
@@ -425,12 +428,21 @@ something (its `requires`). What they assume:
   line is not read.
 - **The iteration limit** assumes nothing, and neither do the claims about
   blocked tools.
+- Beyond these, a lemma that speaks of the last reading of a clock, or of an
+  entry in a list, assumes there is one, and the small lemmas of arithmetic the
+  proofs lean on assume what the arithmetic needs: a poll of a second or more,
+  a pause above 0.
 
 What that does not say:
 
 - **Counted iterations, not agent runs.** A run that waits out a limit gives its
   iteration back on purpose, so the number of `claude` runs has no bound.
 - **Time, not money.** Cost is recorded in `results.tsv`, not capped.
+- **Seconds asked for, not seconds gone by.** The reviewer's ceiling, the wait
+  for checks and the pauses are sums of what the loop asks a timer for. A
+  machine suspended in the middle of a nap wakes later than the nap was long,
+  so a commit can sit unjudged for longer than the ceiling says. The time the
+  reviewer itself runs between two waits is not in the ceiling either.
 - **The harness's side of a blocked tool.** That `claude` refuses a tool it was
   told to disallow is trusted. `DENY` still won't stop an agent determined to
   get round it.
@@ -441,8 +453,9 @@ What that does not say:
   `drop:conflict` or `drop:reverify`. Those three are written where they happen
   and do not go through the proven verdict.
 
-Trusted, not proven: the rest of `loop.ts` (git, processes, files, and handing
-these modules what it actually found), the `claude` CLI honouring its flags,
+Trusted, not proven: the rest of `loop.ts` (git, processes, files, handing
+these modules what it actually found, and doing what they answer), the `claude`
+CLI honouring its flags,
 the regex that reads a limit and its reset time, the clock, numbers staying
 whole and below 2^53, and LemmaScript and Dafny themselves.
 

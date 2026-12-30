@@ -406,7 +406,9 @@ What stands in for what:
   always added up to; a reset past it gives up at once. Every hold is counted in
   seconds against that one ceiling (`onReviewLimit` in `waits.ts`, proven), the
   naps too: counted against the tries alone, a reset wait followed by naps once
-  came to nearly two ceilings. `REVIEW_LIMIT_TRIES: 0` has no ceiling, and the
+  came to nearly two ceilings. The seconds are the ones the loop asks to wait,
+  not the ones that go by: a machine suspended in a nap wakes later, and no
+  pure function can count that. `REVIEW_LIMIT_TRIES: 0` has no ceiling, and the
   reviewer's limit is then waited out for ever, as the setting says. A reset
   time just gone by is a late reset and falls back to `RATE_LIMIT_SLEEP`;
   rolling it forward to tomorrow waits a day for a limit that lifts in minutes.

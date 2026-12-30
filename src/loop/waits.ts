@@ -4,6 +4,10 @@
 // reviewer's wait on a limit (REVIEW_LIMIT_TRIES), and the wait for a pull
 // request's checks (PR_MERGE_WAIT). Pure, and proven: the //@ lines are
 // contracts Dafny checks through LemmaScript (`bun run prove`).
+//
+// What is bounded is the seconds the loop asks to wait, which is all a pure
+// function can count. The seconds that go by are the timer's: a machine
+// suspended in the middle of a nap wakes later than the nap was long.
 
 /**
  * The pause before a limit is tried again: RATE_LIMIT_SLEEP, or its default
@@ -12,14 +16,14 @@
  * back for as long as the limit lasts, and MAX_ITER never ends it.
  */
 export function limitPause(setting: number, byDefault: number): number {
-  //@ contract A limit is never tried again without a pause of at least a second.
+  //@ contract The pause asked for before a limit is tried again is at least a second.
   //@ ensures \result >= 1
   //@ ensures setting >= 1 ==> \result === setting
   if (setting >= 1) return setting;
   return byDefault >= 1 ? byDefault : 1800;
 }
 
-/** How often the reviewer has hit a limit this iteration, and the seconds waited on it so far. */
+/** How often the reviewer has hit a limit this iteration, and the seconds it has been asked to wait on it so far. */
 export interface ReviewWait {
   tries: number;
   waited: number;
@@ -54,7 +58,7 @@ export function goesOn(hold: Hold): boolean {
  * message names, or null when it names none this can read.
  */
 export function onReviewLimit(w: ReviewWait, resetIn: number | null, limitTries: number, sleep: number): Held {
-  //@ contract With a ceiling set, the seconds waited never pass it, whichever way each limit is waited out.
+  //@ contract With a ceiling set, the seconds asked for never pass it, whichever way each limit is waited out.
   //@ ensures limitTries > 0 && sleep >= 0 && 0 <= w.waited && w.waited <= reviewCeiling(limitTries, sleep) ==> 0 <= \result.wait.waited && \result.wait.waited <= reviewCeiling(limitTries, sleep)
   //@ ensures \result.wait.tries === w.tries + 1
   //@ ensures \result.wait.waited === w.waited + \result.secs
