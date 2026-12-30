@@ -87,6 +87,46 @@ jobs:
       - name: end-to-end tests
         run: bun test --timeout 600000 tests/e2e
 
+  # The proofs: the pure modules the loop decides with (LemmaScript-files.txt),
+  # checked by Dafny through LemmaScript. A job of its own, on Linux only, and
+  # not part of `bun run check`: that is the VERIFY_CMD of loops on this
+  # repository and runs on three platforms, and it must not go red because a
+  # prover is missing. Dafny and .NET are the versions LemmaScript's own CI
+  # verifies with; raise them deliberately, as Bun is.
+  proofs:
+    if: >-
+      ${{ !(github.head_ref == 'changeset-release/main' || (github.event_name == 'push' && (contains(github.event.head_commit.message, 'changeset-release/main') || startsWith(github.event.head_commit.message, 'chore: release')))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      # lsc is a node script.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Dafny's own release, checked against its SHA-256: a proof is worth what
+      # the prover is. The zip holds its .NET runtime and Z3, so no setup-dotnet
+      # and no setup-dafny-action, which installs two .NET SDKs and a node 16
+      # ahead of the node above. A new version changes the name and the digest.
+      - name: dafny 4.11.0
+        run: |
+          zip="$RUNNER_TEMP/dafny.zip"
+          curl -fsSL --retry 3 -o "$zip" https://github.com/dafny-lang/dafny/releases/download/v4.11.0/dafny-4.11.0-x64-ubuntu-22.04.zip
+          echo "a46a9ff7cdd720f7955854c78e95df13f4cfe6b80691b05f8654fe19e8267179  $zip" | sha256sum --check --strict
+          unzip -q "$zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/dafny" >> "$GITHUB_PATH"
+      - run: dafny --version
+      - run: bun install --frozen-lockfile
+      - name: prove
+        run: bun run prove
+      # `lsc check` writes every .dfy.gen again, so a diff here is a contract
+      # edited without its generated file committed.
+      - name: generated files are current
+        run: git diff --exit-code proofs/
+
   # What npm would ship, installed the way a user installs it. A runtime file
   # left out of "files" in package.json fails here, not on someone's machine.
   # On Windows npm puts a shim for bin/ralph at the prefix itself, not in bin/.
@@ -131,7 +171,7 @@ jobs:
   # (trusted publishing, no token), tags vX.Y.Z, writes the GitHub Release and
   # bumps the Homebrew formula in vkuprin/homebrew-tap.
   release:
-    needs: [linux, macos, windows, package]
+    needs: [linux, macos, windows, package, proofs]
     if: >-
       ${{ !cancelled()
       && !contains(needs.*.result, 'failure')

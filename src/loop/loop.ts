@@ -22,11 +22,16 @@ import {
 import { APPROVE_PLAN, CHILD_FILE, CLI_ENTRY, REFUSED, STEER_HOOK, TEMPLATE, refPrefix, sortRefs } from "../paths.ts";
 import { type Window, inWindow, parseHours } from "./active-hours.ts";
 import { addCost, addTokens, claudeText } from "./cost.ts";
+import { type Count, atLimit, begin, endRound, fixLeft, fixRound, giveBack, start } from "./count.ts";
+import { agentArgv, reviewerArgv } from "./gate.ts";
 import { resetAt, limitLine, type Reset } from "./limits.ts";
 import { type Checks, failedLog, readChecks } from "./merge.ts";
 import { HARD, HARD_ADDED, HARD_STEER, expectedHard, isPlaceholder, readAdded, sameHard } from "./constraints.ts";
 import { counts, nextName } from "./next.ts";
 import { ARCHIVE_HEADER, capProgress, decisionKey, decisions, injectProgress } from "./progress.ts";
+import { type Streaks, fresh, restart, stopOn, stuck, tally, troubleSleep } from "./streaks.ts";
+import { type Evidence, type Gates, type Status, isKeep, isRevert, judgedNothing, outcomeOf, unasked, verdict } from "./verdict.ts";
+import { type ReviewWait, limitPause, mergeWait, mergeWaitedOut, onReviewLimit, reviewCeiling } from "./waits.ts";
 
 // One loop over one repository. Every iteration is a NEW `claude -p` with an
 // empty context; the only thing that crosses from one to the next is
@@ -69,42 +74,21 @@ export function missingFile(dir: string, ...names: string[]): string | null {
  * plan and switches the session to bypassPermissions, and denies the rest.
  */
 export function agentArgs(c: Config, dir: string): string[] {
-  const perms = c.PLAN_FIRST
-    ? [
-        "--permission-mode",
-        "plan",
-        "--allow-dangerously-skip-permissions",
-        "--mcp-config",
-        join(dir, ".plan-mcp.json"),
-        "--permission-prompt-tool",
-        "mcp__ralph__approve",
-      ]
-    : ["--dangerously-skip-permissions"];
-  const args = ["-p", ...perms, "--add-dir", dir, "--model", c.MODEL];
-  for (const d of c.ADD_DIRS) args.push("--add-dir", d);
-  if (c.LIVE_STEER) args.push("--settings", join(dir, ".agent-settings.json"));
-  for (const d of c.DENY) args.push("--disallowedTools", d);
-  args.push("--output-format", "json");
-  return args;
+  return agentArgv({
+    planFirst: c.PLAN_FIRST,
+    planMcp: join(dir, ".plan-mcp.json"),
+    dir,
+    model: c.MODEL,
+    addDirs: c.ADD_DIRS,
+    liveSteer: c.LIVE_STEER,
+    settings: join(dir, ".agent-settings.json"),
+    deny: c.DENY,
+  });
 }
 
 /** How the reviewer is started: read-only tools, no MCP servers, nobody to ask. */
 export function reviewerArgs(c: Config, dir: string): string[] {
-  return [
-    "-p",
-    "--restricted",
-    "--tools",
-    "Read,Grep,Glob",
-    "--strict-mcp-config",
-    "--permission-prompts",
-    "none",
-    "--add-dir",
-    dir,
-    "--model",
-    c.REVIEW_MODEL || c.MODEL,
-    "--output-format",
-    "json",
-  ];
+  return reviewerArgv(dir, c.REVIEW_MODEL || c.MODEL);
 }
 
 /**
@@ -182,11 +166,10 @@ export class Loop {
   readonly promptFile: string;
   readonly limitRe: RegExp;
   work: string;
-  iter = 0;
-  private quiet = 0;
-  private trouble = 0;
-  private errors = 0;
-  private limits = 0;
+  /** Iterations against MAX_ITER and PR_FIX_ITERS, changed only through the steps in count.ts. */
+  private count: Count = start();
+  /** What the last iterations came to in a row, changed only through the steps in streaks.ts. */
+  private streaks: Streaks = fresh();
   private stopWhy = "";
   /** PROMPT.md's Hard constraints as the iteration in flight was handed them. */
   private hardBefore = "";
@@ -213,10 +196,6 @@ export class Loop {
   private ciRed: { head: string; names: string[]; url: string; steps: string[]; tail: string } | null = null;
   /** The head a ci-failed notification was last sent about. */
   private ciTold = "";
-  /** Iterations PR_FIX_ITERS rounds have run, where the round running now began, and where it ends. */
-  private fixUsed = 0;
-  private roundStart = 0;
-  private iterCap: number | null = null;
   /** An interrupted iteration's commits that `run()` judges before anything else. */
   private resume: Judging | null = null;
   /** The last iteration's commits that VERIFY_CMD failed, for the next prompt. */
@@ -234,6 +213,11 @@ export class Loop {
     this.promptFile = join(dir, ".prompt");
     this.limitRe = limitPattern(cfg);
     this.work = cfg.REPO;
+  }
+
+  /** The iteration in flight, or the last one counted. */
+  get iter(): number {
+    return this.count.iter;
   }
 
   private p(file: string): string {
@@ -651,6 +635,14 @@ export class Loop {
       this.log.line(`${key} ${c[key]} is not a timeout; using the default ${d}s`);
       c[key] = d;
     }
+    // Nor is no pause on offer after a limit. It gives its iteration back, so
+    // with RATE_LIMIT_SLEEP 0 claude was started back to back for as long as
+    // the limit lasted, and MAX_ITER never ended it.
+    const pause = limitPause(c.RATE_LIMIT_SLEEP, defaults(this.dir).RATE_LIMIT_SLEEP);
+    if (pause !== c.RATE_LIMIT_SLEEP) {
+      this.log.line(`RATE_LIMIT_SLEEP ${c.RATE_LIMIT_SLEEP} is not a pause; using the default ${pause}s`);
+      c.RATE_LIMIT_SLEEP = pause;
+    }
     // PR_MERGE merges the pull request PUSH="pr" opens from the worktree's
     // branch. Without both there is no such pull request, and a loop that was
     // meant to land its work would quietly leave it wherever it ends up.
@@ -846,7 +838,7 @@ export class Loop {
     while (going) {
       await this.iterate();
       going = false;
-      if (this.iterCap !== null) this.fixUsed += Math.max(1, this.iter - this.roundStart);
+      this.count = endRound(this.count);
       if (this.broken) break;
       // While the pid file is still there: `ralph status` shows a loop waiting on
       // its pull request's checks as running.
@@ -870,17 +862,17 @@ export class Loop {
     for (;;) {
       // Before the window: a loop whose last iteration ended as the window
       // closed has nothing left to wait for.
-      if (this.iter >= this.limit()) {
-        this.stop(this.iterCap === null ? `hit MAX_ITER=${c.MAX_ITER}` : `PR_FIX_ITERS=${c.PR_FIX_ITERS} spent fixing failed checks`);
+      if (atLimit(this.count, c.MAX_ITER)) {
+        this.stop(this.count.cap === null ? `hit MAX_ITER=${c.MAX_ITER}` : `PR_FIX_ITERS=${c.PR_FIX_ITERS} spent fixing failed checks`);
         break;
       }
       await this.waitForActiveHours();
-      this.iter++;
+      this.count = begin(this.count, c.MAX_ITER);
       // Half a prompt is not a prompt, and an agent handed one under
       // --dangerously-skip-permissions does something with it.
       const gone = this.missing("PROMPT.md", "PROGRESS.md");
       if (gone) {
-        this.iter--;
+        this.count = giveBack(this.count);
         this.stop(
           `${gone} is gone or unreadable at ${this.p(gone)} — every iteration re-reads it, and the harness will not run an agent without it`,
           true,
@@ -889,11 +881,6 @@ export class Loop {
       }
       if (!(await this.iteration())) break;
     }
-  }
-
-  /** The iteration the loop stops at: MAX_ITER, or the end of a PR_FIX_ITERS round. */
-  private limit(): number {
-    return this.iterCap ?? this.cfg.MAX_ITER;
   }
 
   /**
@@ -906,12 +893,9 @@ export class Loop {
    */
   private async fixRound(): Promise<boolean> {
     const c = this.cfg;
-    this.roundStart = this.iter;
-    this.iterCap = this.iter + (c.PR_FIX_ITERS - this.fixUsed);
+    this.count = fixRound(this.count, c.PR_FIX_ITERS);
     this.ended = false;
-    this.quiet = 0;
-    this.trouble = 0;
-    this.errors = 0;
+    this.streaks = restart(this.streaks);
     if (c.PR_DRAFT && this.ghOk) {
       const branch = `ralph/${this.name}`;
       if (await this.ghRun(60, ["pr", "ready", "--undo", branch]))
@@ -946,7 +930,7 @@ export class Loop {
       const unclean = await this.cleanTree();
       if (unclean) {
         this.stop(`could not clean the worktree before iteration ${this.iter} (${unclean}) — fix it by hand`, true);
-        this.iter--;
+        this.count = giveBack(this.count);
         return false;
       }
       if (this.harnessPushes()) await this.sync();
@@ -1022,7 +1006,20 @@ export class Loop {
     let reviewCost = "-";
     let reviewTokens = "-";
 
-    let status = "";
+    // What the iteration left behind. The status comes from `verdict` alone
+    // (verdict.ts, proven); what is not asked below stays at its default, and
+    // the lemmas beside that proof say the verdict does not read it.
+    let ran: Evidence = {
+      gated: c.WORKTREE,
+      history: true,
+      clean: true,
+      moved: false,
+      timedOut: agent.timedOut,
+      exitOk: agent.rc === 0,
+      limit: false,
+      followed: false,
+      gates: unasked(),
+    };
     let reason = "";
     let unchecked = "";
     if (c.WORKTREE) {
@@ -1033,38 +1030,31 @@ export class Loop {
       const branch = await this.gitOut(["rev-parse", "--abbrev-ref", "HEAD"], { quiet: true });
       // History first: a deleted branch leaves no HEAD to reset to, and that
       // is the agent leaving the branch, not a tree git could not write.
-      if (branch !== `ralph/${this.name}` || !(await this.gitOk(["merge-base", "--is-ancestor", before, "HEAD"], { quiet: true }))) {
-        status = "revert:history";
-        reason = `the agent left ralph/${this.name} or rewrote its history`;
-      } else if (unclean) {
-        status = "revert:unclean";
-        reason = `could not clean the worktree: ${unclean}`;
-      }
+      const history =
+        branch === `ralph/${this.name}` && (await this.gitOk(["merge-base", "--is-ancestor", before, "HEAD"], { quiet: true }));
+      ran = { ...ran, history, clean: !unclean };
+      if (!history) reason = `the agent left ralph/${this.name} or rewrote its history`;
+      else if (unclean) reason = `could not clean the worktree: ${unclean}`;
     }
     const after = await this.gitOut(["rev-parse", "HEAD"]);
     const took = nowSec() - started;
+    ran = { ...ran, moved: before !== after };
 
-    if (!status && before === after) {
+    if (!ran.history || !ran.clean) {
+      // Settled above: neither the agent's exit nor a gate is asked.
+    } else if (!ran.moved) {
       if (agent.timedOut) {
-        status = "timeout";
         reason = `killed after ${c.ITER_TIMEOUT}s`;
       } else if (agent.rc !== 0) {
         const last = tailLines(this.logSince(offset), 20);
         const hit = limitLine(last, this.limitRe);
-        if (hit !== null) {
-          status = "ratelimit";
-          reason = hit;
-        } else {
-          status = "error";
-          reason = `claude exited ${agent.rc}: ${lastNonBlank(last)}`;
-        }
-      } else {
-        status = "quiet";
+        ran = { ...ran, limit: hit !== null };
+        reason = hit ?? `claude exited ${agent.rc}: ${lastNonBlank(last)}`;
       }
-    } else if (!status && c.WORKTREE) {
+    } else if (c.WORKTREE) {
       const upstream = await this.followed(after);
       if (upstream) {
-        status = "quiet";
+        ran = { ...ran, followed: true };
         reason = `followed ${upstream}: no commit of its own`;
         this.gated(after);
         this.log.line(
@@ -1077,15 +1067,15 @@ export class Loop {
         const pending: Judging = { before, after, iter: this.iter, cost: agentOut.cost, tokens: agentOut.tokens, timedOut: agent.timedOut };
         writeFileSync(this.p(JUDGING), `${JSON.stringify(pending)}\n`);
         const g = await this.judge(before);
-        status = g.status;
+        ran = { ...ran, gates: g.gates };
         reason = g.reason;
         unchecked = g.unchecked;
         reviewCost = g.cost;
         reviewTokens = g.tokens;
       }
     }
-    if (!status) status = "keep";
-    if (agent.timedOut && status.split(":")[0] !== "timeout") {
+    const status = verdict(ran);
+    if (agent.timedOut && status !== "timeout") {
       reason = `${reason ? `${reason}; ` : ""}agent timed out after ${c.ITER_TIMEOUT}s`;
     }
     const cost = addCost(agentOut.cost, reviewCost);
@@ -1094,60 +1084,51 @@ export class Loop {
 
     // A limit streak clears the moment claude answers again, whatever the
     // verdict of that iteration is. Said once, at the end of the streak.
-    if (status !== "ratelimit" && this.limits > 0) {
-      await this.notify("limit-clear", `claude answered again after ${this.limits} iteration(s) waiting out a limit`);
-      this.limits = 0;
+    const outcome = outcomeOf(status);
+    if (outcome !== "limit" && this.streaks.limits > 0) {
+      await this.notify("limit-clear", `claude answered again after ${this.streaks.limits} iteration(s) waiting out a limit`);
     }
+    this.streaks = tally(this.streaks, outcome);
+    const rule = stopOn(this.streaks, outcome, c.QUIET_STOP, c.ERROR_STOP);
     // Before the naps below: a human hears about a question now.
     await this.checkDecisions();
 
-    if (status.startsWith("keep")) {
-      this.quiet = 0;
-      this.trouble = 0;
-      this.errors = 0;
+    if (outcome === "kept") {
       if (this.harnessPushes()) await this.sync();
-    } else if (status === "quiet") {
-      this.quiet++;
-      this.trouble = 0;
-      this.errors = 0;
-      this.log.line(`iteration ${this.iter} shipped nothing in ${took}s (quiet streak ${this.quiet})`);
-      if (c.QUIET_STOP > 0 && this.quiet >= c.QUIET_STOP) {
+    } else if (outcome === "quiet") {
+      this.log.line(`iteration ${this.iter} shipped nothing in ${took}s (quiet streak ${this.streaks.quiet})`);
+      if (rule === "stop-quiet") {
         this.stop(`${c.QUIET_STOP} consecutive iterations shipped nothing`);
         return false;
       }
       await this.pause(c.QUIET_SLEEP);
-    } else if (status === "ratelimit") {
-      this.limits++;
+    } else if (outcome === "limit") {
       const reset: Reset | null = c.LIMIT_RESET ? resetAt(reason, nowSec()) : null;
       if (reset) {
         this.log.line(`iteration ${this.iter} hit a limit: ${reason} — it resets at ${reset.at}, waiting until then`);
         // The first of the streak only: a loop can wait out a weekly limit over
         // dozens of iterations, and a human needs to hear that once.
-        if (this.limits === 1) await this.notify("limit", `${reason} — waiting until ${reset.at}`);
+        if (this.streaks.limits === 1) await this.notify("limit", `${reason} — waiting until ${reset.at}`);
       } else {
         this.log.line(`iteration ${this.iter} hit a limit: ${reason} — trying it again in ${c.RATE_LIMIT_SLEEP}s`);
-        if (this.limits === 1) await this.notify("limit", reason);
+        if (this.streaks.limits === 1) await this.notify("limit", reason);
       }
       // Waiting out a limit is not work, so it does not use up MAX_ITER.
-      this.iter--;
+      this.count = giveBack(this.count);
       if (reset) await this.waitUntil(reset.epoch);
       else await nap(c.RATE_LIMIT_SLEEP);
-    } else if (status === "timeout" || status === "error") {
-      this.trouble++;
-      this.errors++;
-      this.log.line(`iteration ${this.iter} ${status}: ${reason} (errors in a row ${this.errors})`);
+    } else if (outcome === "failed") {
+      this.log.line(`iteration ${this.iter} ${status}: ${reason} (errors in a row ${this.streaks.errors})`);
       await this.streakNotice(status, reason);
-      if (c.ERROR_STOP > 0 && this.errors >= c.ERROR_STOP) {
+      if (rule === "stop-errors") {
         this.stop(`${c.ERROR_STOP} consecutive iterations failed`);
         return false;
       }
-      await this.pause(this.troubleSleep());
-    } else if (status.startsWith("revert:")) {
-      this.trouble++;
-      this.errors = 0;
+      await this.pause(troubleSleep(this.streaks.trouble, c.ERROR_SLEEP));
+    } else {
       this.log.line(`iteration ${this.iter} reverted to ${before}: ${status} — ${reason}`);
       await this.streakNotice(status, reason);
-      await this.pause(this.troubleSleep());
+      await this.pause(troubleSleep(this.streaks.trouble, c.ERROR_SLEEP));
     }
 
     this.capProgress();
@@ -1178,14 +1159,15 @@ export class Loop {
 
   /**
    * The gates on the commits since `before`, as HEAD holds them in the
-   * worktree: the frozen files, VERIFY_CMD, then the reviewer. `status` is ""
-   * when every gate that ran passed and none has a verdict of its own to give;
-   * `unchecked` is why git could not run the frozen-file check, which stops
-   * the loop.
+   * worktree: the frozen files, VERIFY_CMD, then the reviewer. `gates` is what
+   * each one asked found; a gate after one that failed stays unasked, and
+   * `judged` in verdict.ts gives the same verdict either way. `unchecked` is
+   * why git could not run the frozen-file check, which stops the loop.
    */
-  private async judge(before: string): Promise<{ status: string; reason: string; unchecked: string; cost: string; tokens: string }> {
+  private async judge(before: string): Promise<{ gates: Gates; reason: string; unchecked: string; cost: string; tokens: string }> {
     const c = this.cfg;
-    const none = { status: "", reason: "", unchecked: "", cost: "-", tokens: "-" };
+    let gates: Gates = { ...unasked(), frozen: "none" };
+    const none = { reason: "", unchecked: "", cost: "-", tokens: "-" };
     // A check git could not run is not a pass. git refuses a pathspec it
     // cannot read with nothing on stdout, and reading stdout alone kept every
     // commit, the ones that edited a frozen file too.
@@ -1193,25 +1175,31 @@ export class Loop {
       const d = await run(["git", "diff", "--name-only", before, "HEAD", "--", ...c.FROZEN]);
       if (d.code !== 0) {
         const unchecked = `git diff exited ${d.code}: ${lastNonBlank(splitLines(d.stderr))}`;
-        return { ...none, status: "revert:frozen", reason: `could not check the frozen files: ${unchecked}`, unchecked };
+        return { ...none, gates: { ...gates, frozen: "unchecked" }, reason: `could not check the frozen files: ${unchecked}`, unchecked };
       }
       const touched = splitLines(d.stdout)
         .map((f) => `${f} `)
         .join("");
-      if (touched) return { ...none, status: "revert:frozen", reason: `touched frozen files: ${touched}` };
+      if (touched) return { ...none, gates: { ...gates, frozen: "touched" }, reason: `touched frozen files: ${touched}` };
+      gates = { ...gates, frozen: "clean" };
     }
     const v = await this.verify();
-    if (v !== null) return { ...none, status: "revert:verify", reason: v };
-    if (!c.REVIEW) return none;
+    if (v !== null) return { ...none, gates: { ...gates, verify: "fail" }, reason: v };
+    gates = { ...gates, verify: c.VERIFY_CMD ? "pass" : "none" };
+    if (!c.REVIEW) return { ...none, gates: { ...gates, review: "off" } };
     const r = await this.review(before);
     const paid = { ...none, cost: r.cost, tokens: r.tokens };
-    if (r.status === "accept") return { ...paid, status: "keep" };
+    if (r.status === "accept") return { ...paid, gates: { ...gates, review: "accept" } };
     // A hard constraint failed is its own verdict, so results.tsv says why.
     if (r.status === "reject")
-      return { ...paid, status: /^reviewer: constraint\b/i.test(r.reason) ? "revert:constraint" : "revert:review", reason: r.reason };
-    if (c.VERIFY_CMD) return { ...paid, status: "keep:unreviewed", reason: `${r.reason}; VERIFY_CMD passed` };
-    // With no VERIFY_CMD the reviewer is the only gate; do not ship unjudged work.
-    return { ...paid, status: "revert:review-unavailable", reason: r.reason };
+      return {
+        ...paid,
+        gates: { ...gates, review: /^reviewer: constraint\b/i.test(r.reason) ? "constraint" : "reject" },
+        reason: r.reason,
+      };
+    // No verdict from the reviewer. With a VERIFY_CMD that passed, that is the
+    // gate; with none the reviewer is the only one, and unjudged work does not ship.
+    return { ...paid, gates: { ...gates, review: "unavailable" }, reason: c.VERIFY_CMD ? `${r.reason}; VERIFY_CMD passed` : r.reason };
   }
 
   /**
@@ -1222,7 +1210,7 @@ export class Loop {
     iter: number;
     before: string;
     after: string;
-    status: string;
+    status: Status;
     reason: string;
     secs: number;
     cost: string;
@@ -1236,9 +1224,9 @@ export class Loop {
     // limit, a crash), so the retry still hears about it.
     if (status === "revert:verify")
       this.verifyFailed = { before, after, tail: this.lastLines(this.p("verify.out")), kept: this.verifyKept };
-    else if (!["ratelimit", "timeout", "error"].includes(status)) this.verifyFailed = null;
+    else if (!judgedNothing(status)) this.verifyFailed = null;
 
-    if (status.startsWith("revert:")) {
+    if (isRevert(status)) {
       await this.saveRef("reverted", after);
       if (!(await this.revertTo(before))) {
         record(this.results, iter, row);
@@ -1253,7 +1241,7 @@ export class Loop {
     // .gated-head at `before`, and the next start set aside a commit its own
     // keep row called kept, as never judged, and the log never said shipped.
     rmSync(this.p(JUDGING), { force: true });
-    if (status.startsWith("keep")) {
+    if (isKeep(status)) {
       if (this.cfg.WORKTREE) this.gated(after);
       this.log.line(`iteration ${iter} shipped ${after} in ${secs}s${reason ? ` (${reason})` : ""}`);
     }
@@ -1278,17 +1266,30 @@ export class Loop {
     const { before, after } = j;
     const started = nowSec();
     this.log.line(`start: judging ${after}, which iteration ${j.iter} committed before the loop stopped`);
-    let g = { status: "", reason: "", unchecked: "", cost: "-", tokens: "-" };
+    let g = { gates: unasked(), reason: "", unchecked: "", cost: "-", tokens: "-" };
     const unclean = await this.cleanTree();
     const branch = await this.gitOut(["rev-parse", "--abbrev-ref", "HEAD"], { quiet: true });
-    if (branch !== `ralph/${this.name}` || !(await this.gitOk(["merge-base", "--is-ancestor", before, "HEAD"], { quiet: true }))) {
-      g = { ...g, status: "revert:history", reason: `the agent left ralph/${this.name} or rewrote its history` };
+    const history = branch === `ralph/${this.name}` && (await this.gitOk(["merge-base", "--is-ancestor", before, "HEAD"], { quiet: true }));
+    if (!history) {
+      g = { ...g, reason: `the agent left ralph/${this.name} or rewrote its history` };
     } else if (unclean) {
-      g = { ...g, status: "revert:unclean", reason: `could not clean the worktree: ${unclean}` };
+      g = { ...g, reason: `could not clean the worktree: ${unclean}` };
     } else {
       g = await this.judge(before);
     }
-    const status = g.status || "keep";
+    // Commits of the loop's own, as `.judging` is written only for those: HEAD
+    // moved, and not onto what BRANCH already held.
+    const status = verdict({
+      gated: true,
+      history,
+      clean: !unclean,
+      moved: true,
+      timedOut: j.timedOut,
+      exitOk: true,
+      limit: false,
+      followed: false,
+      gates: g.gates,
+    });
     let reason = g.reason;
     if (j.timedOut) reason = `${reason ? `${reason}; ` : ""}agent timed out after ${this.cfg.ITER_TIMEOUT}s`;
     reason = reason ? `judged at restart: ${reason}` : "judged at restart";
@@ -1303,7 +1304,7 @@ export class Loop {
       tokens: addTokens(j.tokens, g.tokens),
       unchecked: g.unchecked,
     });
-    if (ok && status.startsWith("revert:")) this.log.line(`iteration ${j.iter} reverted to ${before}: ${status} — ${reason}`);
+    if (ok && isRevert(status)) this.log.line(`iteration ${j.iter} reverted to ${before}: ${status} — ${reason}`);
     return ok;
   }
 
@@ -1326,7 +1327,7 @@ export class Loop {
       env: { RALPH_DIR: this.dir, RALPH_LOOP: this.name },
     });
     if (r.rc !== 0 || r.timedOut) return false;
-    this.iter--; // this one never ran; do not count it
+    this.count = giveBack(this.count); // this one never ran; do not count it
     let unpushed = 0;
     if (c.WORKTREE && c.PUSH === true) {
       unpushed = Number(await this.gitOut(["rev-list", "--count", `origin/${c.BRANCH}..HEAD`], { quiet: true })) || 0;
@@ -1369,15 +1370,8 @@ export class Loop {
    * (`iter--`), so its wait comes before one that will run.
    */
   private async pause(s: number): Promise<void> {
-    if (this.iter >= this.limit()) return;
+    if (atLimit(this.count, this.cfg.MAX_ITER)) return;
     await nap(s);
-  }
-
-  /** Consecutive failures double the pause, up to an hour. */
-  private troubleSleep(): number {
-    let s = this.cfg.ERROR_SLEEP;
-    for (let i = 1; i < this.trouble && s < 3600; i++) s *= 2;
-    return s > 3600 ? 3600 : s;
   }
 
   /**
@@ -1385,11 +1379,10 @@ export class Loop {
    * not again: from here the prompt is already telling the agent to pivot.
    */
   private async streakNotice(status: string, reason: string): Promise<void> {
-    const n = this.cfg.ESCALATE_AFTER;
-    if (!(n > 0) || this.trouble !== n) return;
+    if (!stuck(this.streaks, this.cfg.ESCALATE_AFTER)) return;
     await this.notify(
       "stuck",
-      `${this.trouble} iterations in a row were reverted or failed; the last: ${status} — ${reason || "no reason recorded"}`,
+      `${this.streaks.trouble} iterations in a row were reverted or failed; the last: ${status} — ${reason || "no reason recorded"}`,
     );
   }
 
@@ -1755,10 +1748,10 @@ export class Loop {
       s += `\nFrozen, never edit: ${c.FROZEN.join(" ")}.${c.WORKTREE ? " A commit that touches any of them is reset." : ""}\n`;
 
     const e = c.ESCALATE_AFTER;
-    if (e > 0 && this.trouble >= e * 2) {
-      s += `\n---\n\n# Harness: stuck\n\nThe last ${this.trouble} iterations were reverted or failed (see the verdicts). Stop attacking this. Write the blocker under "Needs a decision" in PROGRESS.md, with what was tried, then take unrelated work. If there is none, change nothing.\n`;
-    } else if (e > 0 && this.trouble >= e) {
-      s += `\n---\n\n# Harness: stuck\n\nThe last ${this.trouble} iterations were reverted or failed (see the verdicts). Do not retry that approach. Pivot to a different defect or a different method.\n`;
+    if (e > 0 && this.streaks.trouble >= e * 2) {
+      s += `\n---\n\n# Harness: stuck\n\nThe last ${this.streaks.trouble} iterations were reverted or failed (see the verdicts). Stop attacking this. Write the blocker under "Needs a decision" in PROGRESS.md, with what was tried, then take unrelated work. If there is none, change nothing.\n`;
+    } else if (e > 0 && this.streaks.trouble >= e) {
+      s += `\n---\n\n# Harness: stuck\n\nThe last ${this.streaks.trouble} iterations were reverted or failed (see the verdicts). Do not retry that approach. Pivot to a different defect or a different method.\n`;
     }
     if (c.PLAN_FIRST) {
       s +=
@@ -1965,10 +1958,8 @@ VERDICT: REJECT: <one sentence saying why>
     const reviewOut = this.p("review.out");
     const reviewJson = this.p(".review.json");
     let verdict: string;
-    let tries = 0;
-    let waited = 0;
-    let triedOut = 0;
-    let pastCeiling = "";
+    let wait: ReviewWait = { tries: 0, waited: 0 };
+    let gaveUp = "";
     let last: Bounded;
     for (;;) {
       writeFileSync(reviewOut, "");
@@ -1989,29 +1980,25 @@ VERDICT: REJECT: <one sentence saying why>
       // passed verify and that no gate has judged.
       const hit = !verdict && last.rc !== 0 && !last.timedOut ? limitLine(tailLines(text, 20), this.limitRe) : null;
       if (hit === null) break;
-      tries++;
-      const ceiling = c.REVIEW_LIMIT_TRIES > 0;
       // A reset time the message names replaces the retries, not the ceiling.
       const reset = c.LIMIT_RESET ? resetAt(hit, nowSec()) : null;
-      if (reset) {
-        const secs = Math.max(0, reset.epoch - nowSec());
-        if (ceiling && waited + secs > c.REVIEW_LIMIT_TRIES * c.RATE_LIMIT_SLEEP) {
-          triedOut = tries;
-          pastCeiling = reset.at;
-          break;
-        }
-        this.log.line(`reviewer hit a limit that resets at ${reset.at} — waiting until then (try ${tries})`);
+      const held = onReviewLimit(wait, reset ? reset.epoch - nowSec() : null, c.REVIEW_LIMIT_TRIES, c.RATE_LIMIT_SLEEP);
+      wait = held.wait;
+      if (held.hold === "reset" && reset) {
+        this.log.line(`reviewer hit a limit that resets at ${reset.at} — waiting until then (try ${wait.tries})`);
         await this.waitUntil(reset.epoch);
-        waited += secs;
         continue;
       }
-      if (ceiling && tries >= c.REVIEW_LIMIT_TRIES) {
-        triedOut = tries;
-        break;
+      if (held.hold === "nap") {
+        this.log.line(`reviewer hit a limit — asking again in ${c.RATE_LIMIT_SLEEP}s (try ${wait.tries} of ${c.REVIEW_LIMIT_TRIES})`);
+        await nap(c.RATE_LIMIT_SLEEP);
+        continue;
       }
-      this.log.line(`reviewer hit a limit — asking again in ${c.RATE_LIMIT_SLEEP}s (try ${tries} of ${c.REVIEW_LIMIT_TRIES})`);
-      await nap(c.RATE_LIMIT_SLEEP);
-      waited += c.RATE_LIMIT_SLEEP;
+      if (held.hold === "past-ceiling" && reset) gaveUp = `reviewer's limit resets at ${reset.at}, past the REVIEW_LIMIT_TRIES ceiling`;
+      else if (held.hold === "waited-out")
+        gaveUp = `reviewer hit a limit; gave up at try ${wait.tries} of ${c.REVIEW_LIMIT_TRIES}: ${wait.waited}s waited, and another ${c.RATE_LIMIT_SLEEP}s would pass the REVIEW_LIMIT_TRIES ceiling (${reviewCeiling(c.REVIEW_LIMIT_TRIES, c.RATE_LIMIT_SLEEP)}s)`;
+      else gaveUp = `reviewer hit a limit; gave up at try ${wait.tries} of ${c.REVIEW_LIMIT_TRIES}`;
+      break;
     }
     if (verdict.startsWith("VERDICT: ACCEPT")) return { status: "accept", reason: "", cost, tokens };
     if (verdict.startsWith("VERDICT: REJECT")) {
@@ -2020,10 +2007,7 @@ VERDICT: REJECT: <one sentence saying why>
       if (why.startsWith(" ")) why = why.slice(1);
       return { status: "reject", reason: `reviewer: ${why}`, cost, tokens };
     }
-    let reason: string;
-    if (pastCeiling) reason = `reviewer's limit resets at ${pastCeiling}, past the REVIEW_LIMIT_TRIES ceiling`;
-    else if (triedOut > 0) reason = `reviewer hit a limit; gave up at try ${triedOut} of ${c.REVIEW_LIMIT_TRIES}`;
-    else reason = `reviewer gave no verdict (exit ${last.rc}, timed out ${last.timedOut ? 1 : 0})`;
+    const reason = gaveUp || `reviewer gave no verdict (exit ${last.rc}, timed out ${last.timedOut ? 1 : 0})`;
     return { status: "unavailable", reason, cost, tokens };
   }
 
@@ -2361,8 +2345,8 @@ VERDICT: REJECT: <one sentence saying why>
       return "end";
     }
     const upstream = `origin/${c.BRANCH}`;
-    const poll = c.PR_MERGE_POLL >= 1 ? c.PR_MERGE_POLL : 30;
-    const naps = Math.max(0, Math.floor(c.PR_MERGE_WAIT / poll));
+    const checksWait = mergeWait(c.PR_MERGE_WAIT, c.PR_MERGE_POLL);
+    const { poll, naps } = checksWait;
     this.log.line(`PR_MERGE: the loop ended; merging ${branch} into ${c.BRANCH} once its checks pass, waiting up to ${naps * poll}s`);
     let url = "";
     let none = 0;
@@ -2400,7 +2384,7 @@ VERDICT: REJECT: <one sentence saying why>
         if (k.verdict === "closed") return this.mergeBlocked(`the pull request from ${branch} was closed without merging`, url);
         if (k.verdict === "fail") {
           const failed = `checks failed on ${head}: ${k.names.join(", ")}`;
-          const left = c.PR_FIX_ITERS - this.fixUsed;
+          const left = fixLeft(this.count, c.PR_FIX_ITERS);
           if (left <= 0) return this.mergeBlocked(c.PR_FIX_ITERS > 0 ? `${failed}; PR_FIX_ITERS=${c.PR_FIX_ITERS} spent` : failed, url);
           const message = `${failed} — back to work for up to ${left} more iteration(s) to fix them (PR_FIX_ITERS)${url ? ` — ${url}` : ""}`;
           this.log.line(`PR_MERGE: ${message}`);
@@ -2433,7 +2417,7 @@ VERDICT: REJECT: <one sentence saying why>
                 : `gh pr view gave no readable answer (exit ${this.lastGhRc})`;
         }
       }
-      if (n >= naps) return this.mergeBlocked(`gave up after PR_MERGE_WAIT=${c.PR_MERGE_WAIT}s: ${why}`, url);
+      if (mergeWaitedOut(n, checksWait)) return this.mergeBlocked(`gave up after PR_MERGE_WAIT=${c.PR_MERGE_WAIT}s: ${why}`, url);
       n++;
       await nap(poll);
     }

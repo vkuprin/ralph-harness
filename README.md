@@ -326,14 +326,14 @@ key left out of the file entirely is off for `WORKTREE`, `PUSH`, `PR_DRAFT`, `RE
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `RATE_LIMIT_SLEEP` | `1800` | wait before retrying after a limit |
+| `RATE_LIMIT_SLEEP` | `1800` | wait before retrying after a limit; `0` or less is the default |
 | `LIMIT_RESET` | `true` | wait until the reset time the limit message names instead |
 | `RATE_LIMIT_EXTRA_RE` | | more text that counts as a limit (regex, case-insensitive) |
 | `RATE_LIMIT_RE` | built in | replaces the built-in limit pattern entirely |
 | `ERROR_SLEEP` | `300` | wait after a failure, doubling up to an hour |
 | `ERROR_STOP` | `0` | stop after this many failures in a row; `0` never |
 | `ACTIVE_POLL` | `300` | seconds between clock checks while waiting |
-| `POLL_GAP_MAX` | `60` | a longer gap between polls is a suspend and doesn't count against a timeout |
+| `POLL_GAP_MAX` | `60` | a longer gap between polls is a suspend, and counts as this many seconds against a timeout, however long it was |
 
 </details>
 
@@ -376,12 +376,50 @@ closed session); a loop killed outright says nothing.
 - Anything the agent reads (`HEALTH_CMD` output, web pages) can carry
   instructions. Say in `PROMPT.md` what it must never write to.
 
+## What is proven
+
+The decisions the loop makes sit in six small pure modules, and each carries
+contracts that [Dafny](https://dafny.org) checks through
+[LemmaScript](https://docs.lemmascript.org): TypeScript with `//@ ensures`
+comments, so there is no runtime cost and no dependency. `bun run prove` checks
+them, and so does CI.
+
+| | Proven, for every input |
+| --- | --- |
+| Iteration limit | Counted iterations never pass `MAX_ITER` plus `PR_FIX_ITERS`, in whatever order the loop's steps come, and `PR_FIX_ITERS` is never overspent. |
+| Time | A bounded command is charged between 0 and `POLL_GAP_MAX` seconds per poll. While the machine is awake the charges add up to the wall clock; a suspend costs one `POLL_GAP_MAX`; a clock set back costs nothing; at the kill, less than one `POLL_GAP_MAX` more than the timeout was charged. With `REVIEW_LIMIT_TRIES` above 0, the reviewer's wait on a limit never passes `REVIEW_LIMIT_TRIES` × `RATE_LIMIT_SLEEP` seconds. The naps that wait for a pull request's checks never add up to more than `PR_MERGE_WAIT`. The pause after a failure is never more than an hour. `RATE_LIMIT_SLEEP` is never read as less than a second: 0 or less is its default. |
+| Blocked tools | Every `DENY` entry is in the agent's argv as the value of a `--disallowedTools` the harness wrote, in order. The permission flags the harness writes are one of two fixed lists: `--dangerously-skip-permissions`, or with `PLAN_FIRST` plan mode and the harness's approval tool, which allows `ExitPlanMode` and nothing else. The reviewer's argv holds `--tools Read,Grep,Glob`. |
+| Gates | A row says `keep` only for a commit of the loop's own that every gate there is was asked about, and none failed: history intact, tree clean, no frozen file touched, `VERIFY_CMD` passed, the reviewer did not reject. `keep:unreviewed` only when a `VERIFY_CMD` passed. A failed gate is a revert. No status asks for a reset without `WORKTREE`. A limit is read only from an agent that failed with nothing committed. |
+| Stop rules | `QUIET_STOP` and `ERROR_STOP` stop the loop exactly when their streak reaches a setting above 0, and never at 0. Each streak is iterations in a row: the quiet one is the quiet iterations the loop has just run with no keep, revert, timeout or crash between them, the error one the timeouts and crashes with nothing else between them. A limit's wait is not an iteration, and breaks neither. |
+
+What that does not say:
+
+- **Counted iterations, not agent runs.** A run that waits out a limit gives its
+  iteration back on purpose, so the number of `claude` runs has no bound.
+- **Time, not money.** Cost is recorded in `results.tsv`, not capped.
+- **The harness's side of a blocked tool.** That `claude` refuses a tool it was
+  told to disallow is trusted. `DENY` still won't stop an agent determined to
+  get round it.
+- **With `WORKTREE` off there are no gates**, so every commit is a `keep` and
+  the claims about gates say nothing.
+
+Trusted, not proven: the rest of `loop.ts` (git, processes, files, and handing
+these modules what it actually found), the `claude` CLI honouring its flags,
+the regex that reads a limit and its reset time, the clock, numbers staying
+whole and below 2^53, and LemmaScript and Dafny themselves.
+
 ## Tests
 
 ```bash
 bun run check                                  # typecheck, then every test
+bun run prove                                  # the proofs: needs Dafny 4.11.0 and node
 RALPH_REAL_CLAUDE=1 bun test tests/contract    # against the real claude CLI, a few cents
 ```
+
+Dafny comes from its [releases](https://github.com/dafny-lang/dafny/releases):
+unzip `dafny-4.11.0-<platform>.zip` and put its `dafny` on PATH. The zip holds
+its own .NET runtime and Z3, so nothing else is installed for it. Homebrew's
+`dafny` formula is deprecated.
 
 On Windows, run the suite from Git Bash: the tests use `sh`, `sleep` and the
 other tools it puts on PATH. The stand-ins for `claude` and `gh` are compiled

@@ -7,6 +7,7 @@
 //
 // JSON-RPC over stdio, one message per line. Exits when stdin ends.
 import { appendFileSync, statSync } from "node:fs";
+import { planGate } from "../src/loop/gate.ts";
 
 const PLAN_FILE = process.env.RALPH_PLAN_FILE;
 
@@ -36,7 +37,7 @@ function record(plan: string): void {
 }
 
 function decide(tool: string, input: Record<string, unknown>): object {
-  if (tool === "ExitPlanMode") {
+  if (planGate(tool) === "allow") {
     if (typeof input.plan === "string") record(input.plan);
     return {
       behavior: "allow",

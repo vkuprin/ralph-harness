@@ -206,7 +206,8 @@
 
   // Pause before retrying an iteration that hit a limit (5-hour, weekly, credit,
   // overloaded API). A limit is not an error: the same iteration is tried again,
-  // as often as it takes, and the retries do not count toward MAX_ITER.
+  // as often as it takes, and the retries do not count toward MAX_ITER. So 0 or
+  // less is not "no pause": it is this default.
   "RATE_LIMIT_SLEEP": 1800,
   // true: when the limit's message says when it resets ("resets 3am
   // (Europe/Berlin)", "resets Mon 9am"), wait until then instead of asking every

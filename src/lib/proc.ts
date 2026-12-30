@@ -5,6 +5,7 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { LOOP_MARK } from "../paths.ts";
+import { charged, gapCap } from "./budget.ts";
 import { nowSec, sleep } from "./clock.ts";
 
 // Everything the harness starts goes through this file, for two reasons.
@@ -637,7 +638,7 @@ export async function runBounded(secs: number, argv: string[], opts: BoundedOpti
   const give = (b: Bounded) => (opts.afterFreeze ? Promise.resolve(b) : settle(b));
   // Not an opt-out: a tolerance of 0 or less falls back to the default rather
   // than to no cap, because no cap is the defect above.
-  const cap = opts.pollGapMax >= 1 ? opts.pollGapMax : 60;
+  const cap = gapCap(opts.pollGapMax);
   const input = openSync(opts.stdin ?? DEV_NULL, "r");
   const errFile = opts.err ?? opts.out;
   const out = pumped ? "pipe" : openSync(opts.out, "a");
@@ -695,11 +696,8 @@ export async function runBounded(secs: number, argv: string[], opts: BoundedOpti
   let polls = 0;
   while (!finished) {
     const now = nowSec();
-    let gap = now - last;
+    elapsed += charged(last, now, cap);
     last = now;
-    if (gap < 0) gap = 0;
-    if (gap > cap) gap = cap;
-    elapsed += gap;
     if (elapsed >= secs) {
       timedOut = true;
       await killGroup(pid, done);
