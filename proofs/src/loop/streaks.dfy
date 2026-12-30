@@ -180,34 +180,57 @@ ghost function Tail(os: seq<Outcome>, o: Outcome): nat
     0
 }
 
+// The loop sets its streaks to 0 in two places: where it starts (`fresh`) and
+// where a PR_FIX_ITERS round starts (`restart`, which keeps only the limits).
+// The lemmas below hold from either, which is why they ask for a streak of 0
+// and not for `fresh`.
+lemma BothStartsAreAtZero(s: Streaks)
+  ensures fresh_().quiet == 0 && fresh_().errors == 0
+  ensures restart(s).quiet == 0 && restart(s).errors == 0
+{
+}
+
 // The quiet streak QUIET_STOP is held against is the quiet iterations the loop
 // has just run in a row, and nothing else: a revert, a failure or a keep in
 // between starts it over.
-lemma QuietStreakIsConsecutive(os: seq<Outcome>)
-  ensures TallyAll(fresh_(), os).quiet == Tail(os, Outcome.quiet)
+lemma QuietStreakIsConsecutive(s: Streaks, os: seq<Outcome>)
+  requires s.quiet == 0
+  ensures TallyAll(s, os).quiet == Tail(os, Outcome.quiet)
   decreases |os|
 {
   if |os| > 0 {
-    QuietStreakIsConsecutive(os[..|os| - 1]);
+    QuietStreakIsConsecutive(s, os[..|os| - 1]);
   }
 }
 
 // And the error streak ERROR_STOP is held against is the timeouts and crashes
 // in a row.
-lemma ErrorStreakIsConsecutive(os: seq<Outcome>)
-  ensures TallyAll(fresh_(), os).errors == Tail(os, Outcome.failed)
+lemma ErrorStreakIsConsecutive(s: Streaks, os: seq<Outcome>)
+  requires s.errors == 0
+  ensures TallyAll(s, os).errors == Tail(os, Outcome.failed)
   decreases |os|
 {
   if |os| > 0 {
-    ErrorStreakIsConsecutive(os[..|os| - 1]);
+    ErrorStreakIsConsecutive(s, os[..|os| - 1]);
   }
 }
 
 // So a loop QUIET_STOP stops has just run that many quiet iterations in a row.
-lemma AQuietStopIsEarned(os: seq<Outcome>, quietStop: int, errorStop: int)
+lemma AQuietStopIsEarned(s: Streaks, os: seq<Outcome>, quietStop: int, errorStop: int)
+  requires s.quiet == 0
   requires |os| > 0
-  requires stopOn(TallyAll(fresh_(), os), os[|os| - 1], quietStop, errorStop).stop_quiet?
+  requires stopOn(TallyAll(s, os), os[|os| - 1], quietStop, errorStop).stop_quiet?
   ensures Tail(os, Outcome.quiet) >= quietStop > 0
 {
-  QuietStreakIsConsecutive(os);
+  QuietStreakIsConsecutive(s, os);
+}
+
+// And one ERROR_STOP stops, that many timeouts and crashes in a row.
+lemma AnErrorStopIsEarned(s: Streaks, os: seq<Outcome>, quietStop: int, errorStop: int)
+  requires s.errors == 0
+  requires |os| > 0
+  requires stopOn(TallyAll(s, os), os[|os| - 1], quietStop, errorStop).stop_errors?
+  ensures Tail(os, Outcome.failed) >= errorStop > 0
+{
+  ErrorStreakIsConsecutive(s, os);
 }

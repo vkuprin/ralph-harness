@@ -48,8 +48,9 @@ when it runs for a day, and what ralph does instead:
 - **A usage limit turns it into a tight loop of failed runs.** The limit is
   waited out and doesn't count toward `MAX_ITER`. A rate-limited reviewer is
   retried only up to a ceiling, because the commit it holds is ungated.
-- **The laptop sleeps, and a timeout kills a healthy agent on wake.** Time the
-  machine spent asleep doesn't count against a timeout.
+- **The laptop sleeps, and a timeout kills a healthy agent on wake.** A timeout
+  counts the seconds the machine was awake: a sleep costs it one `POLL_GAP_MAX`
+  (a minute), however long it lasted.
 - **Ctrl-C leaves its test servers running.** `ralph stop` stops them too.
 
 Claude Code's `/loop` and the `ralph-loop` plugin repeat inside one session, so
@@ -333,7 +334,7 @@ key left out of the file entirely is off for `WORKTREE`, `PUSH`, `PR_DRAFT`, `RE
 | `ERROR_SLEEP` | `300` | wait after a failure, doubling up to an hour |
 | `ERROR_STOP` | `0` | stop after this many failures in a row; `0` never |
 | `ACTIVE_POLL` | `300` | seconds between clock checks while waiting |
-| `POLL_GAP_MAX` | `60` | a longer gap between polls is a suspend, and counts as this many seconds against a timeout, however long it was |
+| `POLL_GAP_MAX` | `60` | a longer gap between polls is a suspend, and counts as this many seconds against a timeout, however long it was; `0` or less is the default. Polls are 2 seconds apart, so leave it well above that: at `1` each of them is cut to a second and a timeout takes about twice as long |
 
 </details>
 
@@ -384,13 +385,46 @@ contracts that [Dafny](https://dafny.org) checks through
 comments, so there is no runtime cost and no dependency. `bun run prove` checks
 them, and so does CI.
 
-| | Proven, for every input |
+| | Proven |
 | --- | --- |
-| Iteration limit | Counted iterations never pass `MAX_ITER` plus `PR_FIX_ITERS`, in whatever order the loop's steps come, and `PR_FIX_ITERS` is never overspent. |
-| Time | A bounded command is charged between 0 and `POLL_GAP_MAX` seconds per poll. While the machine is awake the charges add up to the wall clock; a suspend costs one `POLL_GAP_MAX`; a clock set back costs nothing; at the kill, less than one `POLL_GAP_MAX` more than the timeout was charged. With `REVIEW_LIMIT_TRIES` above 0, the reviewer's wait on a limit never passes `REVIEW_LIMIT_TRIES` × `RATE_LIMIT_SLEEP` seconds. The naps that wait for a pull request's checks never add up to more than `PR_MERGE_WAIT`. The pause after a failure is never more than an hour. `RATE_LIMIT_SLEEP` is never read as less than a second: 0 or less is its default. |
-| Blocked tools | Every `DENY` entry is in the agent's argv as the value of a `--disallowedTools` the harness wrote, in order. The permission flags the harness writes are one of two fixed lists: `--dangerously-skip-permissions`, or with `PLAN_FIRST` plan mode and the harness's approval tool, which allows `ExitPlanMode` and nothing else. The reviewer's argv holds `--tools Read,Grep,Glob`. |
-| Gates | A row says `keep` only for a commit of the loop's own that every gate there is was asked about, and none failed: history intact, tree clean, no frozen file touched, `VERIFY_CMD` passed, the reviewer did not reject. `keep:unreviewed` only when a `VERIFY_CMD` passed. A failed gate is a revert. No status asks for a reset without `WORKTREE`. A limit is read only from an agent that failed with nothing committed. |
-| Stop rules | `QUIET_STOP` and `ERROR_STOP` stop the loop exactly when their streak reaches a setting above 0, and never at 0. Each streak is iterations in a row: the quiet one is the quiet iterations the loop has just run with no keep, revert, timeout or crash between them, the error one the timeouts and crashes with nothing else between them. A limit's wait is not an iteration, and breaks neither. |
+| Iteration limit | Counted iterations never pass `MAX_ITER` plus `PR_FIX_ITERS` (either counts as 0 when below 0), in whatever order the loop's steps come, and `PR_FIX_ITERS` is never overspent. |
+| Time | A bounded command is charged between 0 and `POLL_GAP_MAX` seconds per poll, 60 when the setting is 0 or less. While no gap between two polls is negative or longer than that, the charges add up to the wall clock; a longer gap, which is what a suspend is, costs one `POLL_GAP_MAX`; a clock set back costs nothing; at the poll whose charge reaches the timeout, less than one `POLL_GAP_MAX` more than the timeout was charged. With `REVIEW_LIMIT_TRIES` above 0, the reviewer's wait on a limit never passes `REVIEW_LIMIT_TRIES` × `RATE_LIMIT_SLEEP` seconds; at 0 there is no ceiling. The naps that wait for a pull request's checks never add up to more than `PR_MERGE_WAIT`. The pause after a failure is never more than an hour. `RATE_LIMIT_SLEEP` is never read as less than a second: 0 or less is its default. |
+| Blocked tools | Every `DENY` entry is in the agent's argv as the value of a `--disallowedTools` the harness wrote, in order. Every other word of that argv is fixed too. The permission flags are one of two lists, whole and directly after `-p`: `--dangerously-skip-permissions`, or with `PLAN_FIRST` `--permission-mode plan --allow-dangerously-skip-permissions --mcp-config <the harness's file> --permission-prompt-tool mcp__ralph__approve`. Each word that varies (a directory, the model, the path of the harness's own MCP config or steer settings) sits directly after the flag the harness wrote for it. The approval tool allows `ExitPlanMode` and nothing else. The reviewer's argv is fixed but for its directory and its model, and holds `--tools Read,Grep,Glob`. |
+| Gates | With `WORKTREE`, a row an iteration writes says `keep` only for a commit of the loop's own that every gate there is was asked about, and none failed: history intact, tree clean, no frozen file touched, `VERIFY_CMD` passed or there is none, the reviewer accepted or there is none. `keep:unreviewed` only when the reviewer gave no verdict and a `VERIFY_CMD` passed. A failed gate is a revert. No status asks for a reset without `WORKTREE`. A limit is read only from an agent that failed with nothing committed. |
+| Stop rules | `QUIET_STOP` and `ERROR_STOP` stop the loop exactly when their streak reaches a setting above 0, and never at 0. Each streak is iterations in a row: the quiet one is the quiet iterations the loop has just run with no keep, revert, timeout or crash between them, the error one the timeouts and crashes with nothing else between them. A limit's wait is not an iteration, and breaks neither. A streak is counted from the start of the loop, or of a `PR_FIX_ITERS` round, which starts each one over. |
+
+Most of this is the `//@ ensures` of a function the loop calls, and holds for
+whatever the function is handed. The claims about a whole run are lemmas written
+by hand at the end of each file under `proofs/`, and a lemma may assume
+something (its `requires`). What they assume:
+
+- **Time.** That the charges add up to the wall clock assumes no gap between
+  two polls is negative or longer than the cap. The loop polls every 2 seconds
+  at most, so that is a machine that stayed awake and kept up, and a
+  `POLL_GAP_MAX` above 2.
+  The suspend, the clock set back and the kill are each about the one poll they
+  name: a gap longer than the cap, a reading no later than the one before, and
+  the poll whose charge took the total to the timeout.
+- **The reviewer's ceiling** assumes `REVIEW_LIMIT_TRIES` above 0 and a
+  `RATE_LIMIT_SLEEP` of 0 or more, which the loop's always is. A further lemma
+  says the wait ends, and that one assumes besides that every reset time read
+  from a limit's message is at least a second ahead.
+- **The wait for checks** assumes the loop naps only after asking whether the
+  wait is out, which is how `mergeAtEnd` is written. A `PR_MERGE_WAIT` below 0
+  counts as 0.
+- **Stop rules.** That a streak is the iterations in a row assumes it began at
+  0, which it does at the start of the loop and of a `PR_FIX_ITERS` round. That
+  `QUIET_STOP` ends a silent loop assumes a setting above 0 and at least that
+  many quiet iterations in a row; the same for `ERROR_STOP` with timeouts and
+  crashes.
+- **Gates.** The loop stops asking once a gate has failed, and the lemmas that
+  make that sound each hold for the evidence they name: a frozen file touched
+  or left unchecked, a `VERIFY_CMD` that failed, a history not kept, a tree left
+  unclean, a HEAD that did not move, a human's merge pulled in, a loop without
+  `WORKTREE`, and an agent that committed, timed out or exited 0, whose limit
+  line is not read.
+- **The iteration limit** assumes nothing, and neither do the claims about
+  blocked tools.
 
 What that does not say:
 
@@ -402,6 +436,10 @@ What that does not say:
   get round it.
 - **With `WORKTREE` off there are no gates**, so every commit is a `keep` and
   the claims about gates say nothing.
+- **Rows an iteration writes, not every row.** A start that sets unjudged
+  commits aside writes `drop:interrupted`, and a sync that drops them writes
+  `drop:conflict` or `drop:reverify`. Those three are written where they happen
+  and do not go through the proven verdict.
 
 Trusted, not proven: the rest of `loop.ts` (git, processes, files, and handing
 these modules what it actually found), the `claude` CLI honouring its flags,

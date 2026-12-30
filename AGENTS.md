@@ -125,9 +125,12 @@ true to them: change a contract and that section changes in the same commit.
   The reviewer's wait went past its ceiling for as long as nothing made anyone
   state the ceiling as one number.
 - The status and the counters come from the proven functions alone. `verdict()`
-  gives the status of every row the loop writes to `results.tsv`, and
-  `this.count` and `this.streaks` change only through the steps in `count.ts`
-  and `streaks.ts`. A new status, a new reason to give an iteration back, or a
+  gives the status of every row an iteration writes to `results.tsv`, a commit
+  judged at the next start included, and `this.count` and `this.streaks` change
+  only through the steps in `count.ts` and `streaks.ts`. The three `drop:` rows
+  are not an iteration's and are outside the proof: recovery writes
+  `drop:interrupted` and sync writes `drop:conflict` and `drop:reverify`, each
+  where it happens. A new status, a new reason to give an iteration back, or a
   new stop rule goes into the module and its contract, not beside it in
   `loop.ts`, or the theorem is no longer about the code that runs.
 - What the loop does not ask it leaves at `unasked` or `false`: a gate after one
@@ -398,13 +401,15 @@ What stands in for what:
   the prompt and keeps DONE_CMD from being asked, as HEALTH_CMD's does. Checks
   still running are not red, and no iteration waits on them.
 - A reset time read from a limit message never lengthens the reviewer's wait.
-  With `LIMIT_RESET` the ceiling is `REVIEW_LIMIT_TRIES × RATE_LIMIT_SLEEP`
-  seconds, the same bound the retries always added up to; a reset past it gives
-  up at once. Every hold is counted in seconds against that one ceiling
-  (`onReviewLimit` in `waits.ts`, proven), the naps too: counted against the
-  tries alone, a reset wait followed by naps once came to nearly two ceilings. A reset time just gone by is a late reset and falls back to
-  `RATE_LIMIT_SLEEP`; rolling it forward to tomorrow waits a day for a limit
-  that lifts in minutes.
+  With `LIMIT_RESET` and `REVIEW_LIMIT_TRIES` above 0 the ceiling is
+  `REVIEW_LIMIT_TRIES × RATE_LIMIT_SLEEP` seconds, the same bound the retries
+  always added up to; a reset past it gives up at once. Every hold is counted in
+  seconds against that one ceiling (`onReviewLimit` in `waits.ts`, proven), the
+  naps too: counted against the tries alone, a reset wait followed by naps once
+  came to nearly two ceilings. `REVIEW_LIMIT_TRIES: 0` has no ceiling, and the
+  reviewer's limit is then waited out for ever, as the setting says. A reset
+  time just gone by is a late reset and falls back to `RATE_LIMIT_SLEEP`;
+  rolling it forward to tomorrow waits a day for a limit that lifts in minutes.
 - The log line shapes are an interface. `ralph status` counts
   `^\[.*=== iteration` and `shipped [0-9a-f]{40}` across every rotated log, and
   logs written by the bash harness are read the same way, so change those two
