@@ -1,5 +1,15 @@
 # @vkuprin/ralph-harness
 
+## 3.0.1
+
+### Patch Changes
+
+- ba44d1a: `RATE_LIMIT_SLEEP` of 0 or less is the default, 1800 seconds, and the log says so at the start, as it does for `ITER_TIMEOUT` and `VERIFY_TIMEOUT`. An iteration that hits a limit is given back and tried again, so with a pause of 0 the loop started `claude` back to back for as long as the limit lasted, and `MAX_ITER` never ended it. The reviewer's retries on a limit read the same setting and now pause too.
+- ba44d1a: `QUIET_STOP` counts quiet iterations in a row, as its description always said. The count used to start over only at a kept iteration, so a revert or a crash between two quiet iterations left it standing: with `QUIET_STOP: 2`, a quiet iteration, a reverted one and another quiet one stopped the loop, on an agent that had just tried something. A revert, a timeout or a crash now starts the count over, as a keep does. A limit's wait still does not, because it is not an iteration. A loop that reverts or fails between its quiet iterations therefore runs longer than it did before it stops on `QUIET_STOP`; `ERROR_STOP` and `MAX_ITER` are unchanged.
+- ba44d1a: With `LIMIT_RESET` and `REVIEW_LIMIT_TRIES` above 0, the reviewer's wait on a limit stays under its ceiling of `REVIEW_LIMIT_TRIES` × `RATE_LIMIT_SLEEP` seconds whichever way each limit is waited out. (`REVIEW_LIMIT_TRIES: 0` has no ceiling and still waits for ever.) A wait for a reset time was counted against the ceiling, but the naps after it only against the tries, so a long reset wait followed by limit messages that named no time held a commit no gate had judged for nearly twice the ceiling: with the defaults, a 21,000s reset wait and ten 1,800s naps came to 39,000s against 21,600s. The reviewer now gives up when one more nap would pass the ceiling, and the reason in `results.tsv` says so. For a loop without `LIMIT_RESET` this changes nothing.
+  
+  The decisions the loop makes are machine-checked. Six pure modules (the agent's argv and the plan approval, the timeout arithmetic, iteration counting, the stop rules and backoff, the bounded waits, and the keep or revert verdict) carry contracts that Dafny proves through LemmaScript, with `bun run prove` and a `proofs` job in CI. The contracts are comments, so the runtime still has no dependencies, and nothing else about how a loop runs changes. The README's "What is proven" says what the proofs cover and what they trust.
+
 ## 3.0.0
 
 ### Major Changes
