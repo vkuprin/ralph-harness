@@ -1,0 +1,31 @@
+.changeset/bun-1-5.md
+  s_cb1329bb76e389::t_d7d0e8f4e78089 1-5
+package.json
+  s_cb1329bb76e389::t_999815f5c5ab13 55,57-61,63
+  s_cb1329bb76e389::t_516f05d96e40fb 39
+.github/workflows/test.yml
+  s_cb1329bb76e389::t_7fdbcfc9c0ae9a 26,53,78,105,147
+  s_cb1329bb76e389::t_299b57c43d87ac 29,56,81,108,150
+AGENTS.md
+  s_cb1329bb76e389::t_bd6217e2cd5717 55-59
+.changeset/config.json
+  s_cb1329bb76e389::t_384f7eadc4f754 2
+bun.lock
+  s_cb1329bb76e389::t_b1221d6bc0add2 8,10-14,16,21,23,25,27,29,31,33,37,39,41,43,45,47,49,51,53,55,57,61,63,85-86,99,101,105-107,109,111,113,115,117,119,121,123,125,127,129,131,133,135,137,139,141,143,145,147,149,151,153,155,157,159,161,163,165,167,169,171,175,179,181,183,185,187,195,197,199,211,221,225,229,231,235,237,239,263,269,281,293,297,299,305,307,309,313,319,335-337,339
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "19ac395745c39c41a03f96c53cabbaeea7e5d91c",
+  "prompts": {},
+  "sessions": {
+    "s_cb1329bb76e389": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ceb49755-0396-4c4d-9005-aca053109ade",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Vitaly Kuprin <vitas_s@inbox.lv>"
+    }
+  }
+}
