@@ -1,0 +1,24 @@
+README.md
+  s_2df48fef440581::t_1c6fadfbf6fdac 411-413,432-434
+  s_2df48fef440581::t_e74ecb9709c87b 391,401-404,421-422,431,441-445,456-458
+src/loop/waits.ts
+  s_2df48fef440581::t_e74ecb9709c87b 7-10,19,26,61
+AGENTS.md
+  s_2df48fef440581::t_e74ecb9709c87b 409-411
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "58a52b76513e93e7bfb88659b8ffaf6333183cdc",
+  "prompts": {},
+  "sessions": {
+    "s_2df48fef440581": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "66e8d587-cf05-4b74-8fb0-d55aeb7d6ce4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Vitaly Kuprin <vitas_s@inbox.lv>"
+    }
+  }
+}
