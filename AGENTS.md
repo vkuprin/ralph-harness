@@ -52,9 +52,11 @@ repository is public; lint and formatting only on Linux. Bun is pinned there
 
 Two TypeScripts are installed. `@typescript/native` is TypeScript 7 and is what
 `bun run typecheck` runs. `typescript` is TypeScript 6 under the name tools
-import, because typescript-eslint needs the compiler API that TypeScript 7.0
-does not ship. Once typescript-eslint supports 7, make `typescript` 7 again and
-drop the alias. The 6 is installed directly, not as `@typescript/typescript6`:
+import, because typescript-eslint still peers on `typescript` below 6.1. Its
+TypeScript 7 backend (`projectService.EXPERIMENTAL_backend`, which loads
+`@typescript/native` by that name) is experimental and not switched on here.
+Once that peer range admits 7, make `typescript` 7 again and drop the alias.
+The 6 is installed directly, not as `@typescript/typescript6`:
 Bun resolves that wrapper's own `typescript@^6` back to the wrapper, and the
 API comes out empty.
 
