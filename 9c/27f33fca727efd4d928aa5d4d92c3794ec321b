@@ -1,0 +1,32 @@
+README.md
+  s_2df48fef440581::t_b35b631ece41e6 51-53,388,390-391,393-402,405-408,412-414,420-427,439-442
+  s_2df48fef440581::t_23f550f5a590fd 337,392,403-404,409-411,415-419
+proofs/src/loop/streaks.dfy
+  s_2df48fef440581::t_6326db1b482b4d 183-192,196-198,202,208-210,214,219-220,222,225-235
+AGENTS.md
+  s_2df48fef440581::t_b35b631ece41e6 128-133,404-412
+proofs/src/loop/gate.dfy
+  s_2df48fef440581::t_4faa31cc3877d0 19,93-99,113-115
+proofs/src/loop/gate.dfy.gen
+  s_2df48fef440581::t_4faa31cc3877d0 19,62-68,80-82
+src/loop/gate.ts
+  s_2df48fef440581::t_4faa31cc3877d0 23,26,80,83-87,109,111
+.changeset/reviewer-ceiling-and-proofs.md
+  s_2df48fef440581::t_b35b631ece41e6 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9c27f33fca727efd4d928aa5d4d92c3794ec321b",
+  "prompts": {},
+  "sessions": {
+    "s_2df48fef440581": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "66e8d587-cf05-4b74-8fb0-d55aeb7d6ce4",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Vitaly Kuprin <vitas_s@inbox.lv>"
+    }
+  }
+}
